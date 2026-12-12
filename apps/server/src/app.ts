@@ -11,11 +11,14 @@ import { type IsSimcProcess, recoverInterruptedRuns } from "./runner/recovery";
 import type { Launch } from "./runner/run-sim";
 import { createItemIndexer } from "./simc/item-index";
 import { createSimcManager } from "./simc/manager";
-import type { Fetch } from "./simc/registry";
+import type { Fetch } from "./simc/net";
+import { noSource, type SimcSource } from "./simc/source";
 
 export type AppDeps = {
-  /** All Docker Hub and registry traffic goes through this. Defaults to the global `fetch`. */
+  /** All HTTP traffic (item data, icons) goes through this. Defaults to the global `fetch`. */
   fetch?: Fetch;
+  /** Where SimC Builds come from. `main` passes the git clone; without it no build can be made. */
+  source?: SimcSource;
   /** Backoff wait between retries; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
@@ -47,6 +50,7 @@ export function createApp(config: Pick<Config, "dataDir" | "clientDir">, deps: A
     db,
     dataDir: config.dataDir,
     fetch: deps.fetch ?? fetch,
+    source: deps.source ?? noSource,
     sleep: deps.sleep,
     log: deps.log,
     events: bus,

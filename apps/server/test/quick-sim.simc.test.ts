@@ -1,8 +1,8 @@
 /**
  * The Quick Sim flow against a real SimC Build. Opt-in and outside the gate: run it with
  * `bun run test:simc` when fixtures are recorded or SimC's output format is in doubt. Uses the
- * Current SimC Build in `SIMBOT_DATA_DIR` (default `./data`), fetching the latest nightly there
- * first if there is none.
+ * Current SimC Build in `SIMBOT_DATA_DIR` (default `./data`), building SimC's branch head there
+ * first if there is none (minutes, and it needs the build tools).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { probeBuild } from "@simbot/simc";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
+import { createGitSource } from "../src/simc/source";
 import { type Harness, installedBuildTag, makeHarness } from "./harness";
 
 const enabled = process.env.SIMBOT_TEST_SIMC === "1";
@@ -17,7 +18,8 @@ let h: Harness;
 
 describe.skipIf(!enabled)("Quick Sim against a real SimC Build", () => {
   beforeAll(async () => {
-    const real = createApp({ dataDir: loadConfig().dataDir, clientDir: "" });
+    const { dataDir } = loadConfig();
+    const real = createApp({ dataDir, clientDir: "" }, { source: createGitSource({ dataDir }) });
     await real.boot();
     const status = (await (await real.fetch(new Request("http://x/api/simc"))).json()) as {
       current: { tag: string } | null;
@@ -30,7 +32,7 @@ describe.skipIf(!enabled)("Quick Sim against a real SimC Build", () => {
     h.app.db.run("INSERT INTO settings (key, value) VALUES ('simc.current_tag', ?)", [
       status.current.tag,
     ]);
-  }, 300_000);
+  }, 1_800_000);
 
   afterAll(() => h?.close());
 

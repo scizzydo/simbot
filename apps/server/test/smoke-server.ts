@@ -77,7 +77,7 @@ const app = createApp(
     isSimcProcess: isFakeSimc,
     log: () => {},
     progressIntervalMs: 100,
-    // No network: Docker Hub, GitHub and Wowhead answer "down", so the SimC page shows its error state.
+    // No network: SimC's git, wago.tools and Wowhead answer "down", so the SimC page shows its error state.
     fetch: () => Promise.reject(new Error("smoke server: no network")),
   },
 );

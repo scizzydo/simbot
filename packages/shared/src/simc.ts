@@ -18,7 +18,7 @@ export const simcBuildInfoSchema = z.object({
 });
 export type SimcBuildInfo = z.infer<typeof simcBuildInfoSchema>;
 
-/** An installed SimC Build: its nightly tag plus what it reports about itself. */
+/** An installed SimC Build: its build tag plus what it reports about itself. */
 export const simcBuildSchema = simcBuildInfoSchema.extend({
   tag: z.string().min(1),
   /**
@@ -52,7 +52,7 @@ export const ptrUnavailableReason = (
   return null;
 };
 
-/** Progress of the boot-time fetch of the latest nightly. */
+/** Progress of the boot-time install (the Seed, else a build of SimC's branch head). */
 export const simcInstallStateSchema = z.object({
   state: z.enum(["idle", "installing", "failed"]),
   error: z.string().nullable(),
@@ -72,7 +72,7 @@ export type SimcCommit = z.infer<typeof simcCommitSchema>;
 
 /** The newest SimC Build that could be installed, and where it comes from. */
 export const simcUpdateTargetSchema = z.object({
-  /** `nightly` is the newest Docker Hub tag; `seed` is the Seed SimC Build shipped in the app. */
+  /** `nightly` is SimC's branch head, built here; `seed` is the Seed SimC Build shipped in the app. */
   source: z.enum(["nightly", "seed"]),
   tag: z.string().min(1),
 });
@@ -82,7 +82,7 @@ export type SimcUpdateTarget = z.infer<typeof simcUpdateTargetSchema>;
  * The stored result of the last SimC Update check.
  * - `up_to_date`: nothing newer upstream and no newer build.
  * - `commits_ahead`: the branch moved on but no newer build exists yet.
- * - `installable`: a newer nightly or Seed SimC Build exists (only the newest is offered).
+ * - `installable`: the branch head or the Seed SimC Build is newer (only the newest is offered).
  * - `error`: the check failed and there was no earlier result to keep; `error` says why.
  */
 export const simcUpdateStatusSchema = z.object({
@@ -114,7 +114,7 @@ export type SimcUpdateStatus = z.infer<typeof simcUpdateStatusSchema>;
 
 /** What a `simc_update` Job applies. Resolved to a tag when the Job starts, not when it is queued. */
 export const simcJobTargetSchema = z.discriminatedUnion("kind", [
-  /** The newest Docker Hub nightly at Job start. */
+  /** SimC's branch head at Job start, built here. */
   z.object({ kind: z.literal("nightly") }),
   /** The Seed SimC Build shipped with the app. */
   z.object({ kind: z.literal("seed") }),
@@ -123,7 +123,7 @@ export const simcJobTargetSchema = z.discriminatedUnion("kind", [
 ]);
 export type SimcJobTarget = z.infer<typeof simcJobTargetSchema>;
 
-/** The steps of a SimC Update, in order. */
+/** The steps of a SimC Update, in order. `fetch` builds SimC, or copies the Seed or an installed build. */
 export const simcUpdateStepSchema = z.enum(["fetch", "check", "meta", "commit"]);
 export type SimcUpdateStep = z.infer<typeof simcUpdateStepSchema>;
 

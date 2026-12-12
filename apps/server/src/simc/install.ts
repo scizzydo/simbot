@@ -2,8 +2,6 @@ import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { type SimcBuild, simcBuildSchema } from "@simbot/shared";
 import { probeBuild } from "@simbot/simc";
-import type { RegistryClient } from "./registry";
-import { extractLayer, selectBuildFile } from "./tar";
 import { newestFirst } from "./updates";
 
 const BUILD_FILE = "build.json";
@@ -35,7 +33,7 @@ export const discardPartial = (dataDir: string, tag: string) =>
 
 /**
  * Stages the SimC Build `tag` in `<dataDir>/simc/.partial/<tag>/`: `populate` fills the directory
- * (a registry fetch, or a copy of the Seed SimC Build), then the build is run once to read its
+ * (a build from SimC's source, or a copy of the Seed SimC Build), then the build is run once to read its
  * version. The build is not installed yet: callers check it, then `commitBuild`. A failure
  * removes the staging directory.
  */
@@ -61,16 +59,6 @@ export async function stageBuild(opts: {
     throw err;
   }
 }
-
-/** Fills a staging directory from the registry: every layer of the image, filtered to what runs SimC. */
-export const populateFromRegistry =
-  (registry: RegistryClient, tag: string) =>
-  async (dir: string): Promise<void> => {
-    const manifest = await registry.fetchManifest(tag);
-    for (const layer of manifest.layers) {
-      await extractLayer(await registry.fetchBlob(layer.digest), dir, selectBuildFile);
-    }
-  };
 
 /** Fills a staging directory with a copy of the Seed SimC Build shipped in the app. */
 export const populateFromSeed =
@@ -107,19 +95,19 @@ export async function listInstalledBuilds(dataDir: string): Promise<SimcBuild[]>
 }
 
 /**
- * Installs the SimC Build `tag` into `<dataDir>/simc/<tag>/` from the registry, making no
+ * Installs the SimC Build `tag` into `<dataDir>/simc/<tag>/`, filled by `populate`, making no
  * decision about whether it becomes current. A failure at any step removes the partial directory
  * and leaves `simc/<tag>/` absent.
  */
 export async function installBuild(opts: {
   dataDir: string;
   tag: string;
-  registry: RegistryClient;
+  populate: (dir: string) => Promise<void>;
 }): Promise<SimcBuild> {
-  const { dataDir, tag, registry } = opts;
+  const { dataDir, tag, populate } = opts;
   const already = await readInstalledBuild(dataDir, tag);
   if (already) return already;
-  const build = await stageBuild({ dataDir, tag, populate: populateFromRegistry(registry, tag) });
+  const build = await stageBuild({ dataDir, tag, populate });
   try {
     await commitBuild(dataDir, tag);
   } catch (err) {

@@ -1,6 +1,6 @@
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Fetch } from "./simc/registry";
+import type { Fetch } from "./simc/net";
 
 /** Icon names are the lower-cased `Interface\Icons` file names: letters, digits, `_`, `-`. */
 export const ICON_NAME = /^[a-z0-9][a-z0-9_-]{0,127}$/;

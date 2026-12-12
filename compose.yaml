@@ -2,7 +2,7 @@
 # (default 1000:1000); set them in the environment or a .env file to match your host user.
 services:
   simbot:
-    image: yourikane/simbot:${SIMBOT_VERSION:-latest}
+    image: simbot:${SIMBOT_VERSION:-latest}
     build: .
     user: "${SIMBOT_UID:-1000}:${SIMBOT_GID:-1000}"
     ports:

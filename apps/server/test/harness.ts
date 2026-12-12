@@ -25,13 +25,13 @@ import {
 } from "@simbot/shared";
 import { createApp } from "../src/app";
 import type { Launch } from "../src/runner/run-sim";
-import type { Fetch } from "../src/simc/registry";
+import type { Fetch } from "../src/simc/net";
 
 export const FIXTURES = join(import.meta.dir, "fixtures/quick-sim");
 export const FAKE_SIMC = join(import.meta.dir, "fake-simc/fake-simc.ts");
 export const addonString = () => readFileSync(join(FIXTURES, "addon-string.txt"), "utf8");
 
-export const BUILD_TAG = "1210-2026-09-29-d08a1c3";
+export const BUILD_TAG = "1210-2026-09-29-120000-d08a1c3";
 
 /** Launches the fake `simc` replaying the scenario directory `scenario()` names at launch time. */
 export const fakeLaunch =

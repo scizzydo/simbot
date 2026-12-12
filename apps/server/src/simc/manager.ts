@@ -41,7 +41,6 @@ import {
   installBuild,
   listInstalledBuilds,
   partialDir,
-  populateFromRegistry,
   populateFromSeed,
   readBuildRecord,
   readInstalledBuild,
@@ -50,7 +49,8 @@ import {
   stageBuild,
 } from "./install";
 import { ensureBuildMeta, installMetaFrom, metaDir, metaRoot, readBuildMeta } from "./meta";
-import { createRegistryClient, type RegistryDeps } from "./registry";
+import type { NetDeps } from "./net";
+import type { SimcSource } from "./source";
 import { runUpdateCheck } from "./updates";
 
 const CURRENT_KEY = "simc.current_tag";
@@ -59,14 +59,16 @@ const KEEP_KEY = "simc.keep";
 const PTR_ENABLED_KEY = "simc.ptr_enabled";
 /** The PTR data change of the last SimC Update, as `{ tag, from, to }` for the tag it made current. */
 const PTR_CHANGE_KEY = "simc.ptr_change";
-/** Set once the first-start update to the latest nightly has been queued; never queued again. */
+/** Set once the first-start update to SimC's branch head has been queued; never queued again. */
 const FIRST_UPDATE_KEY = "simc.first_update_queued";
 
 /** A check younger than this is served from the store without touching the network. */
 export const CHECK_MAX_AGE_MS = 60 * 60 * 1000;
 
-export type SimcManagerDeps = RegistryDeps & {
+export type SimcManagerDeps = NetDeps & {
   db: Db;
+  /** Where SimC Builds come from: SimC's git repository, built here. */
+  source: SimcSource;
   dataDir: string;
   events: EventBus;
   log?: (message: string) => void;
@@ -93,7 +95,7 @@ export function createSimcManager(deps: SimcManagerDeps) {
     seedMetaDir = () => null,
   } = deps;
   const now = deps.now ?? (() => new Date());
-  const registry = createRegistryClient(deps);
+  const { source } = deps;
   let install: SimcInstallState = { state: "idle", error: null };
   /** The last failed item-meta build, for the tag it was for; cleared when a build succeeds. */
   let metaFailure: { tag: string; message: string } | null = null;
@@ -167,7 +169,7 @@ export function createSimcManager(deps: SimcManagerDeps) {
   /**
    * The offered target's PTR data change against the current build, when both PTR versions are
    * known: an installed target, or the Seed SimC Build (its `build.json` ships with the app). A
-   * nightly that is not installed yet has no known PTR version, so it carries no mark. With no
+   * branch head that is not built yet has no known PTR version, so it carries no mark. With no
    * target, the change the install of the current build made, so the mark is still there after it.
    */
   const ptrChangeOf = async (
@@ -224,8 +226,7 @@ export function createSimcManager(deps: SimcManagerDeps) {
         const base = (await listInstalledBuilds(dataDir))[0] ?? build;
         result = {
           ...(await runUpdateCheck({
-            fetch: deps.fetch,
-            listNightlyTags: () => registry.listNightlyTags(),
+            source,
             currentTag: base.tag,
             gitRevision: base.gitRevision,
             seedTag: seedTag(),
@@ -338,9 +339,8 @@ export function createSimcManager(deps: SimcManagerDeps) {
       if (!tag || !dir) throw new Error("this app ships no Seed SimC Build");
       return { tag, populate: populateFromSeed(dir) };
     }
-    const [latest] = await registry.listNightlyTags();
-    if (!latest) throw new Error("no SimC nightly tags found on Docker Hub");
-    return { tag: latest, populate: populateFromRegistry(registry, latest) };
+    const { tag } = await source.latest();
+    return { tag, populate: source.populate(tag) };
   };
 
   /**
@@ -602,7 +602,8 @@ export function createSimcManager(deps: SimcManagerDeps) {
     },
 
     /**
-     * With no Current SimC Build, installs the latest nightly and makes it current. Either way
+     * With no Current SimC Build, installs the Seed SimC Build, else builds SimC's branch head,
+     * and makes it current. Either way
      * the Current SimC Build then gets its item-meta and item-icons if it lacks them. Never
      * throws: a failure is logged and reported by `status()`, and the app carries on without it.
      */
@@ -625,12 +626,15 @@ export function createSimcManager(deps: SimcManagerDeps) {
             }
           }
           if (!current) {
-            const [latest] = await registry.listNightlyTags();
-            if (!latest) throw new Error("no SimC nightly tags found on Docker Hub");
-            current = await installBuild({ dataDir, tag: latest, registry });
+            const { tag: latest } = await source.latest();
+            current = await installBuild({
+              dataDir,
+              tag: latest,
+              populate: source.populate(latest),
+            });
           }
           setCurrentTag(current.tag);
-          // Exactly one update to the latest nightly, ever: the flag outlives a failed Job, so
+          // Exactly one update to SimC's branch head, ever: the flag outlives a failed Job, so
           // later starts stay quiet and the failure is shown for the user to retry.
           const firstStart = seeded && !getSetting(FIRST_UPDATE_KEY);
           if (firstStart) {

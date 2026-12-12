@@ -3,3 +3,4 @@ dist/
 .claude/worktrees/
 data/
 *.tsbuildinfo
+.env

@@ -9,7 +9,7 @@ import {
   itemIconsSchema,
   itemMetaSchema,
 } from "@simbot/simc";
-import { createRetry, type Fetch, RegistryError, retryAfterMs } from "./registry";
+import { createRetry, type Fetch, FetchError, retryAfterMs } from "./net";
 
 export const ITEM_META_FILE = "item-meta.json";
 export const ITEM_ICONS_FILE = "item-icons.json";
@@ -29,7 +29,12 @@ export type MetaDeps = {
   fetch: Fetch;
   /** Injected so tests don't wait out backoff. */
   sleep?: (ms: number) => Promise<void>;
+  /** Per request, body included; tests shrink it. */
+  timeoutMs?: number;
 };
+
+/** A stalled connection otherwise hangs the job for good. ItemSparse, the largest, is ~52 MB. */
+export const META_FETCH_TIMEOUT_MS = 120_000;
 
 /**
  * Item data built before bonus icon overrides and limit conditions were read: its icons lack
@@ -83,13 +88,17 @@ export async function installMetaFrom(dataDir: string, tag: string, srcDir: stri
   }
 }
 
-function createTextFetcher({ fetch, sleep = Bun.sleep }: MetaDeps) {
+function createTextFetcher({
+  fetch,
+  sleep = Bun.sleep,
+  timeoutMs = META_FETCH_TIMEOUT_MS,
+}: MetaDeps) {
   const withRetry = createRetry(sleep);
   return (url: string, expectedBuild?: string): Promise<string> =>
     withRetry(`fetching ${new URL(url).host}${new URL(url).pathname}`, async () => {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) {
-        throw new RegistryError(
+        throw new FetchError(
           `HTTP ${res.status} from ${new URL(url).host}`,
           res.status >= 500 || res.status === 429,
           retryAfterMs(res),
@@ -98,7 +107,7 @@ function createTextFetcher({ fetch, sleep = Bun.sleep }: MetaDeps) {
       // wago.tools names the file after the build it served. Refuse another build's data.
       const served = res.headers.get("content-disposition");
       if (expectedBuild && served && !served.includes(`.${expectedBuild}.`)) {
-        throw new RegistryError(`wago.tools served another build than ${expectedBuild}`, false);
+        throw new FetchError(`wago.tools served another build than ${expectedBuild}`, false);
       }
       return res.text();
     });
