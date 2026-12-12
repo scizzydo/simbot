@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ptrAvailable, type SimcStatusResponse, simcStatusResponseSchema } from "@simbot/shared";
 import { createApp } from "../app";
-import { fakeRegistry, LATEST_NIGHTLY } from "./registry-fixture";
+import { fakeSource, fakeUpstream, LATEST_BUILD } from "./upstream-fixture";
 
-const CURRENT = "1210-2026-09-20-4c7c736";
-const SEED = "1210-2026-09-25-abcdef0";
+const CURRENT = "1210-2026-09-20-120000-4c7c736";
+const SEED = "1210-2026-09-25-120000-abcdef0";
 const LIVE = "12.1.0.69933";
 
 let root: string;
@@ -30,22 +30,15 @@ const writeBuild = (dir: string, tag: string, extra: Record<string, unknown>) =>
   );
 };
 
-/** GitHub and Docker Hub answer "nothing newer than CURRENT"; only the Seed can be offered. */
-const quietWorld = (async (input: string | URL | Request) => {
-  const url = String(input instanceof Request ? input.url : input);
-  if (url.startsWith("https://hub.docker.com/")) {
-    return Response.json({ results: [{ name: CURRENT }] });
-  }
-  if (url === "https://api.github.com/repos/simulationcraft/simc") {
-    return Response.json({ default_branch: "midnight" });
-  }
-  if (url.startsWith("https://api.github.com/repos/simulationcraft/simc/compare/")) {
-    return Response.json({ ahead_by: 0, commits: [], html_url: "https://github.test/compare" });
-  }
-  return new Response("not found", { status: 404 });
-}) as unknown as typeof fetch;
+type Upstream = Pick<ReturnType<typeof fakeUpstream>, "fetch" | "source">;
 
-function boot(fetchFn: typeof fetch, opts: { current?: Record<string, unknown>; seed?: boolean }) {
+/** SimC's branch head is CURRENT itself; only the Seed can be offered. */
+const quietWorld: Upstream = {
+  fetch: (async () => new Response("not found", { status: 404 })) as unknown as typeof fetch,
+  source: fakeSource(undefined, { head: CURRENT }).source,
+};
+
+function boot(upstream: Upstream, opts: { current?: Record<string, unknown>; seed?: boolean }) {
   if (opts.current) {
     writeBuild(join(dataDir, "simc", CURRENT), CURRENT, opts.current);
   }
@@ -54,7 +47,8 @@ function boot(fetchFn: typeof fetch, opts: { current?: Record<string, unknown>; 
   app = createApp(
     { dataDir, clientDir: join(root, "client") },
     {
-      fetch: fetchFn,
+      fetch: upstream.fetch,
+      source: upstream.source,
       sleep: async () => {},
       log: () => {},
       seedTag: () => (opts.seed ? SEED : null),
@@ -161,10 +155,10 @@ describe("Live and PTR versions on the status", () => {
   });
 
   test("the probe records both versions on the build it installs, whatever the setting", async () => {
-    boot(fakeRegistry().fetch, {});
+    boot(fakeUpstream(), {});
     await app.boot();
     const onDisk = JSON.parse(
-      readFileSync(join(dataDir, "simc", LATEST_NIGHTLY, "build.json"), "utf8"),
+      readFileSync(join(dataDir, "simc", LATEST_BUILD, "build.json"), "utf8"),
     );
     expect(onDisk).toMatchObject({ gameDataVersion: LIVE, ptrGameDataVersion: "12.1.5.69952" });
     expect((await status()).current?.ptrGameDataVersion).toBe("12.1.5.69952");
@@ -205,7 +199,7 @@ describe("the update offer", () => {
     writeBuild(join(dataDir, "simc", CURRENT), CURRENT, { ptrGameDataVersion: "12.1.5.69952" });
     app = createApp(
       { dataDir, clientDir: join(root, "client") },
-      { fetch: quietWorld, sleep: async () => {}, log: () => {}, seedTag: () => SEED },
+      { ...quietWorld, sleep: async () => {}, log: () => {}, seedTag: () => SEED },
     );
     app.db.run("INSERT INTO settings (key, value) VALUES ('simc.current_tag', ?)", [CURRENT]);
     process.chdir(elsewhere);

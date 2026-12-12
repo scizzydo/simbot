@@ -1,0 +1,18 @@
+# apps/server/bench/simc-flags.sh in debian:trixie-slim (clang 19), AMD Ryzen 9 9950X3D, 32 threads.
+# SimC 970cd0d (2026-12-12), profiles/MID2/MID2_Rogue_Assassination_Fatebound.simc, 20k iterations.
+# The PGO profiling run was single-threaded here (CI.simc iterations=100): most of its 489 s.
+simc 970cd0d 2026-12-12 01:51:21 -0700
+profile profiles/MID2/MID2_Rogue_Assassination_Fatebound.simc
+plain build 36s
+5.50 5.52 5.53  <- plain seconds (3 runs, 20k iterations)
+lto build 66s
+5.35 5.39 5.39  <- lto seconds (3 runs, 20k iterations)
+pgo build 46s
+pgo total incl. instrumented pass 489s
+4.38 4.40 4.41  <- pgo seconds (3 runs, 20k iterations)
+
+# Profiling run length, in the simbot image (same clang 19), native flags, 970cd0d, same rogue sim:
+# CI.simc instrumented: iterations=10 2.4 s (threads 1 or 32 alike), iterations=100 383 s (threads=32).
+# Rogue sim, 3 runs (s): PGO from 10 iterations 4.34 4.38 4.36; from 100 iterations 4.48 4.47 4.47;
+# the Seed (generic flags, 100 iterations) 4.51 4.51 4.51. Build with the 10-iteration profile:
+# checkout 11 s, instrumented compile 42 s, profile 2.4 s, final compile 43 s.

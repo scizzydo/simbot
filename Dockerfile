@@ -1,12 +1,18 @@
 # syntax=docker/dockerfile:1
 #
 # One image: API, SSE and the built client on port 3000, state under /data.
-# Build with `docker build -t yourikane/simbot:X.Y.Z .` (see README). The build needs network
-# once, to bake the Seed SimC Build's item data; running the image does not.
+# Build with `docker build -t simbot:X.Y.Z .` (see README). The build needs network once, to
+# build the Seed SimC Build from SimC's git and bake its item data; running the image does not.
 
-# The Seed SimC Build's source image. Bump the tag to ship a newer seed with a new app version.
-ARG SIMC_TAG=1210-2026-09-29-d08a1c3
-FROM simulationcraftorg/simc:${SIMC_TAG} AS simc
+# The Seed SimC Build's commit on SimC's active branch. Bump it to ship a newer seed.
+ARG SIMC_REF=970cd0d5542838e7a4bf8984bb5bf1472215362a
+
+# What builds SimC: the image itself does, for every SimC Update (apps/server/src/simc/source.ts).
+FROM oven/bun:1-slim AS toolchain
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates clang git libclang-rt-dev lld llvm make \
+ && rm -rf /var/lib/apt/lists/*
 
 FROM oven/bun:1-slim AS build
 WORKDIR /app
@@ -21,22 +27,15 @@ COPY apps apps
 COPY packages packages
 RUN bun run build
 
-# Lays out the Seed SimC Build like an installed one (simc, musl loader, shared libs, profiles),
-# runs it once for build.json, and builds its item-meta and item-icons.
-FROM build AS bake
-ARG SIMC_TAG
-ENV SEED=/seed/simc/${SIMC_TAG}
-COPY --from=simc /app/SimulationCraft/simc ${SEED}/simc
-COPY --from=simc /app/SimulationCraft/profiles ${SEED}/profiles
-COPY --from=simc /lib/ld-musl-x86_64.so.1 /lib/libc.musl-x86_64.so.1 ${SEED}/lib/
-COPY --from=simc /usr/lib/ ${SEED}/usr/lib/
-# Shared libraries only, the rule selectBuildFile (apps/server/src/simc/tar.ts) applies to a runtime
-# fetch: not the package manager's, engines or modules.
-RUN find "${SEED}/usr/lib" -mindepth 1 -maxdepth 1 \
-      \( -type d -o -name 'libapk*' -o \( ! -name '*.so' ! -name '*.so.*' \) \) -exec rm -rf {} + \
- && bun apps/server/src/simc/bake-seed-cli.ts /seed "${SIMC_TAG}"
+# Builds the Seed SimC Build from SimC's git with generic CPU flags, runs it once for build.json,
+# and builds its item-meta and item-icons.
+FROM toolchain AS bake
+WORKDIR /app
+COPY --from=build /app /app
+ARG SIMC_REF
+RUN bun apps/server/src/simc/bake-seed-cli.ts /seed "${SIMC_REF}"
 
-FROM oven/bun:1-slim
+FROM toolchain
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/client/package.json apps/client/

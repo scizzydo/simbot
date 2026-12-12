@@ -46,12 +46,12 @@ function PtrCheckFailure({ build }: { build: SimcBuild }) {
 const SUMMARY: Record<SimcUpdateStatus["state"], (u: SimcUpdateStatus) => string> = {
   up_to_date: () => "SimC is up to date.",
   commits_ahead: (u) =>
-    `${u.aheadBy} ${u.aheadBy === 1 ? "commit" : "commits"} ahead of this build. No newer build yet, the next one is expected overnight.`,
+    `${u.aheadBy} ${u.aheadBy === 1 ? "commit" : "commits"} ahead of this build. `,
   error: () => "Could not check for updates.",
   installable: (u) =>
     u.target?.source === "seed"
       ? "A newer SimC Build ships with this app."
-      : "A newer SimC nightly is available.",
+      : "Newer SimC commits are ready to build.",
 };
 
 const ago = (iso: string) => {
@@ -347,7 +347,9 @@ function Update({ status }: { status: SimcStatusResponse }) {
             ["Tag", update.target.tag],
             [
               "Source",
-              update.target.source === "seed" ? "Shipped with the app" : "Docker Hub nightly",
+              update.target.source === "seed"
+                ? "Shipped with the app"
+                : `Built here from ${update.branch ?? "SimC"}`,
             ],
           ]}
         />
@@ -387,7 +389,7 @@ export function SimcPage() {
         <section className="rounded-xl border border-line bg-panel p-5">
           <h2 className="text-[14px] font-semibold">Current SimC Build</h2>
           <p className="mt-3 text-muted">
-            {status.install.state === "installing" && "Installing the latest SimC nightly…"}
+            {status.install.state === "installing" && "Building SimC, a few minutes…"}
             {status.install.state === "failed" && (
               <span className="text-loss">
                 Could not install a SimC Build: {status.install.error}

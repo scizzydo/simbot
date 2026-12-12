@@ -20,14 +20,8 @@ const recorded = JSON.parse(
   readFileSync(join(import.meta.dir, "../../../apps/server/src/simc/fixtures/json2.json"), "utf8"),
 );
 
-test("launchCommand runs simc through the bundled musl loader and library path", () => {
-  expect(launchCommand("/d/simc/t", ["iterations=1"])).toEqual([
-    "/d/simc/t/lib/ld-musl-x86_64.so.1",
-    "--library-path",
-    "/d/simc/t/lib:/d/simc/t/usr/lib",
-    "/d/simc/t/simc",
-    "iterations=1",
-  ]);
+test("launchCommand runs the build's own simc", () => {
+  expect(launchCommand("/d/simc/t", ["iterations=1"])).toEqual(["/d/simc/t/simc", "iterations=1"]);
 });
 
 test("readBuildInfo reads version, commit, branch and game data version from json2", () => {

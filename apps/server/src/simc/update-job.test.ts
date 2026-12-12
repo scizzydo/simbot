@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,10 +24,9 @@ import {
 import { addonString, derivedScenario, fakeLaunch, installFakeBuild } from "../../test/harness";
 import { createApp } from "../app";
 import { getQueue } from "../db/queue";
-import { fakeRegistry, json2, LATEST_NIGHTLY } from "./registry-fixture";
+import { fakeUpstream, LATEST_BUILD, type SourceWorld, writeFakeBuild } from "./upstream-fixture";
 
-const OLD = "1210-2026-09-27-7ffaabf";
-const MID = "1210-2026-09-28-4c7c736";
+const OLD = "1210-2026-09-27-120000-7ffaabf";
 
 let root: string;
 let dataDir: string;
@@ -39,7 +37,7 @@ const logs: string[] = [];
 const events: AppEvent[] = [];
 const reports: string[] = [];
 
-type Handler = Parameters<typeof fakeRegistry>[0];
+type Handler = NonNullable<Parameters<typeof fakeUpstream>[0]>;
 
 /** A Check Sim report: the Quick Sim slice plus the profileset result. */
 function checkScenario(opts: { mean?: number; exit?: number; profileset?: boolean } = {}) {
@@ -54,22 +52,22 @@ function checkScenario(opts: { mean?: number; exit?: number; profileset?: boolea
   });
 }
 
-/** GitHub answers "nothing ahead", so a check is decided by the Hub tags alone. */
-const github: NonNullable<Handler> = (url) => {
-  if (url === "https://api.github.com/repos/simulationcraft/simc") {
-    return Response.json({ default_branch: "midnight" });
-  }
-  if (url.startsWith("https://api.github.com/repos/simulationcraft/simc/compare/")) {
-    return Response.json({ ahead_by: 0, commits: [], html_url: "https://github.test/compare" });
-  }
+/** A build of the branch head that fails, as `make` would. */
+const failingBuild: Partial<SourceWorld> = {
+  failPopulate: () => new Error("make exited with 2: engine/sc_main.cpp: error"),
 };
 
-function boot(handler: Handler = () => undefined, extra: Parameters<typeof createApp>[1] = {}) {
-  const registry = fakeRegistry((url, n) => handler(url, n) ?? github(url, n));
+function boot(
+  handler: Handler = () => undefined,
+  extra: Parameters<typeof createApp>[1] = {},
+  world: Partial<SourceWorld> = {},
+) {
+  const upstream = fakeUpstream(handler, undefined, world);
   app = createApp(
     { dataDir, clientDir: join(root, "client") },
     {
-      fetch: registry.fetch,
+      fetch: upstream.fetch,
+      source: upstream.source,
       sleep: async (ms) => void sleeps.push(ms),
       log: (m) => void logs.push(m),
       launch: fakeLaunch(
@@ -80,7 +78,7 @@ function boot(handler: Handler = () => undefined, extra: Parameters<typeof creat
     },
   );
   app.bus.on((e) => void events.push(e as AppEvent));
-  return { registry };
+  return { upstream };
 }
 
 const call = (method: string, path: string, body?: unknown) =>
@@ -136,10 +134,14 @@ afterEach(async () => {
 });
 
 /** Boots an app whose Current SimC Build is the older `OLD`. */
-function bootWithOld(handler?: Handler, extra?: Parameters<typeof createApp>[1]) {
-  const b = boot(handler, extra);
+function bootWithOld(
+  handler?: Handler,
+  extra?: Parameters<typeof createApp>[1],
+  world?: Partial<SourceWorld>,
+) {
+  const b = boot(handler, extra, world);
   installFakeBuild(dataDir, app, OLD);
-  // The fake registry serves item data for revision d08a1c3 only.
+  // The fake fetch serves item data for revision d08a1c3 only.
   const file = join(dataDir, "simc", OLD, "build.json");
   const build = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify({ ...build, gitRevision: "d08a1c3" }));
@@ -151,11 +153,11 @@ describe("applying a nightly", () => {
     bootWithOld();
     const body = await applyJob({ kind: "nightly" });
 
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
-    expect(body.installed.map((b) => b.tag)).toEqual([LATEST_NIGHTLY, OLD]);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
+    expect(body.installed.map((b) => b.tag)).toEqual([LATEST_BUILD, OLD]);
     expect(body.job).toBeNull();
-    expect(installedTags()).toEqual([OLD, LATEST_NIGHTLY].sort());
-    expect(existsSync(join(dataDir, "meta", LATEST_NIGHTLY, "item-meta.json"))).toBe(true);
+    expect(installedTags()).toEqual([OLD, LATEST_BUILD].sort());
+    expect(existsSync(join(dataDir, "meta", LATEST_BUILD, "item-meta.json"))).toBe(true);
     expect(readdirSafe(join(dataDir, "simc", ".partial"))).toEqual([]);
     expect(readdirSafe(join(dataDir, "meta", ".partial"))).toEqual([]);
   });
@@ -169,7 +171,7 @@ describe("applying a nightly", () => {
       .filter((step, i, all) => step !== all[i - 1]);
     expect(steps).toEqual(["fetch", "check", "meta", "commit"]);
     const last = updateEvents().at(-1);
-    expect(last).toMatchObject({ status: "done", step: null, tag: LATEST_NIGHTLY, error: null });
+    expect(last).toMatchObject({ status: "done", step: null, tag: LATEST_BUILD, error: null });
     expect(updateEvents()[0]).toMatchObject({ status: "queued" });
   });
 
@@ -221,7 +223,7 @@ describe("the PTR pass of the Check Sim", () => {
     expect(inputs).toHaveLength(3); // the baseline on the old build, Live, then PTR
     expect(inputs.filter((i) => i.includes("ptr=1"))).toHaveLength(1);
     expect(inputs.at(-1)).toContain("ptr=1");
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
     expect(body.current?.ptrCheckError).toBeNull();
     expect(ptrAvailable(body.current as NonNullable<typeof body.current>)).toBe(true);
   });
@@ -239,18 +241,18 @@ describe("the PTR pass of the Check Sim", () => {
 
       expect(inputs.some((i) => i.includes("ptr=1"))).toBe(true);
       expect(body.job).toBeNull();
-      expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+      expect(body.current?.tag).toBe(LATEST_BUILD);
       expect(body.current?.ptrCheckError).toBeTruthy();
-      expect(body.installed.find((b) => b.tag === LATEST_NIGHTLY)?.ptrCheckError).toBeTruthy();
+      expect(body.installed.find((b) => b.tag === LATEST_BUILD)?.ptrCheckError).toBeTruthy();
       expect(ptrAvailable(body.current as NonNullable<typeof body.current>)).toBe(false);
       // The Live comparison is the Live pass alone: the failed PTR pass left no mark on it.
-      expect(body.checkSim).toMatchObject({ tag: LATEST_NIGHTLY, dps: { mean: 100_000 } });
+      expect(body.checkSim).toMatchObject({ tag: LATEST_BUILD, dps: { mean: 100_000 } });
       expect(body.checkSim?.previous?.tag).toBe(OLD);
       // The failure lives in its own table, keyed by the tag.
       const rows = app.db
         .query<{ build_tag: string }, []>("SELECT build_tag FROM ptr_check_results")
         .all();
-      expect(rows.map((r) => r.build_tag)).toEqual([LATEST_NIGHTLY]);
+      expect(rows.map((r) => r.build_tag)).toEqual([LATEST_BUILD]);
     },
   );
 
@@ -292,7 +294,7 @@ describe("the PTR pass of the Check Sim", () => {
     await app.idle();
     const body = await status();
 
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
     expect(body.update?.target ?? null).toBeNull();
     expect(body.update?.ptrChange).toEqual({ from: "12.1.5.69000", to: "12.1.5.69952" });
     await setPtr(false);
@@ -306,7 +308,7 @@ describe("the PTR pass of the Check Sim", () => {
 
     expect(inputs.length).toBeGreaterThan(0);
     expect(inputs.some((i) => i.includes("ptr=1"))).toBe(false);
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
     expect(app.db.query("SELECT 1 FROM ptr_check_results").all()).toEqual([]);
   });
 });
@@ -347,7 +349,7 @@ describe("one Job at a time", () => {
     const tag = async (id: number) =>
       ((await (await call("GET", `/api/sims/${id}`)).json()) as { simcTag: string }).simcTag;
     expect(await tag(a.id)).toBe(OLD);
-    expect(await tag(b.id)).toBe(LATEST_NIGHTLY);
+    expect(await tag(b.id)).toBe(LATEST_BUILD);
   });
 });
 
@@ -391,7 +393,7 @@ describe("the Queue lists SimC Update Jobs", () => {
         status: "running",
         target: { kind: "nightly" },
         step: "check",
-        tag: LATEST_NIGHTLY,
+        tag: LATEST_BUILD,
       }),
     ]);
     expect(at("commit")).toBeDefined();
@@ -404,9 +406,7 @@ describe("the Queue lists SimC Update Jobs", () => {
   });
 
   test("a failed Job leaves the Queue and announces it", async () => {
-    bootWithOld((url) =>
-      url.includes("/manifests/") ? new Response("", { status: 404 }) : undefined,
-    );
+    bootWithOld(undefined, undefined, failingBuild);
     await applyJob({ kind: "nightly" });
     expect(await queueEntries()).toEqual([]);
     expect(events.filter((e) => e.type === "queue.changed")).toHaveLength(3);
@@ -420,18 +420,16 @@ describe("failures leave the Current SimC Build untouched", () => {
     expect(installedTags()).toEqual([OLD]);
     expect(readdirSafe(join(dataDir, "simc", ".partial"))).toEqual([]);
     expect(readdirSafe(join(dataDir, "meta", ".partial"))).toEqual([]);
-    expect(existsSync(join(dataDir, "meta", LATEST_NIGHTLY))).toBe(false);
+    expect(existsSync(join(dataDir, "meta", LATEST_BUILD))).toBe(false);
     expect(body.job).toMatchObject({ status: "failed", step });
     expect(body.job?.error).toMatch(message);
     expect(updateEvents().at(-1)).toMatchObject({ status: "failed", step });
   }
 
   test("fetch", async () => {
-    bootWithOld((url) =>
-      url.includes("/manifests/") ? new Response("", { status: 404 }) : undefined,
-    );
+    bootWithOld(undefined, undefined, failingBuild);
     await applyJob({ kind: "nightly" });
-    await expectRejected("fetch", /404/);
+    await expectRejected("fetch", /make exited with 2/);
   });
 
   test("check: SimC exits non-zero", async () => {
@@ -468,9 +466,9 @@ describe("failures leave the Current SimC Build untouched", () => {
 
   test("Retry queues a new Job for the same target, and the failed one stops showing", async () => {
     let fail = true;
-    bootWithOld((url) =>
-      fail && url.includes("/manifests/") ? new Response("", { status: 404 }) : undefined,
-    );
+    bootWithOld(undefined, undefined, {
+      failPopulate: () => (fail ? new Error("make exited with 2") : undefined),
+    });
     const failed = (await applyJob({ kind: "nightly" })).job as SimcJob;
     expect(failed.status).toBe("failed");
     // Nothing re-queued on its own.
@@ -478,7 +476,7 @@ describe("failures leave the Current SimC Build untouched", () => {
     fail = false;
     const body = await applyJob(failed.target);
     expect(body.job).toBeNull();
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
   });
 
   test("an unknown installed target fails at fetch", async () => {
@@ -486,7 +484,7 @@ describe("failures leave the Current SimC Build untouched", () => {
     // Installed when queued, gone by the time the Job starts.
     app.db.run(
       `INSERT INTO jobs (kind, status, target, created_at)
-       VALUES ('simc_update', 'queued', '{"kind":"installed","tag":"1210-2026-01-01-0000000"}', ?)`,
+       VALUES ('simc_update', 'queued', '{"kind":"installed","tag":"1210-2026-01-01-120000-0000000"}', ?)`,
       [new Date().toISOString()],
     );
     app.bus.emit({ type: "queue.changed" });
@@ -498,76 +496,18 @@ describe("failures leave the Current SimC Build untouched", () => {
   });
 });
 
-describe("in-step retries", () => {
-  test("5xx and 429 get 3 tries with 1 s then 4 s backoff", async () => {
-    let hits = 0;
-    bootWithOld((url) =>
-      url.includes("/manifests/") && ++hits <= 2
-        ? new Response("", { status: hits === 1 ? 503 : 429 })
-        : undefined,
-    );
-    const body = await applyJob({ kind: "nightly" });
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
-    expect(sleeps).toEqual([1000, 4000]);
-  });
-
-  test("Retry-After is honoured up to 60 s", async () => {
-    bootWithOld((url, n) =>
-      url.includes("/manifests/") && n <= 2
-        ? new Response("", { status: 429, headers: { "retry-after": n === 1 ? "9" : "9999" } })
-        : undefined,
-    );
-    await applyJob({ kind: "nightly" });
-    expect(sleeps).toEqual([9000, 60_000]);
-  });
-
-  test("network errors are retried, and after 3 tries the Job fails at that step", async () => {
-    let calls = 0;
-    const flaky = fakeRegistry(github);
-    app = createApp(
-      { dataDir, clientDir: join(root, "client") },
-      {
-        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-          if (String(input).includes("/manifests/")) {
-            calls++;
-            throw new TypeError("fetch failed");
-          }
-          return flaky.fetch(input, init);
-        }) as typeof fetch,
-        sleep: async (ms) => void sleeps.push(ms),
-        log: () => {},
-      },
-    );
-    installFakeBuild(dataDir, app, OLD);
-    const body = await applyJob({ kind: "nightly" });
-    expect(calls).toBe(3);
-    expect(sleeps).toEqual([1000, 4000]);
-    expect(body.job).toMatchObject({ status: "failed", step: "fetch" });
-    expect(body.job?.error).toContain("after 3 attempt(s)");
-    expect(body.current?.tag).toBe(OLD);
-  });
-
-  test("a client error (404) is not retried", async () => {
-    bootWithOld((url) =>
-      url.includes("/manifests/") ? new Response("", { status: 404 }) : undefined,
-    );
-    await applyJob({ kind: "nightly" });
-    expect(sleeps).toEqual([]);
-  });
-});
-
 describe("crash restart", () => {
   test("partials are deleted at boot and an interrupted Job restarts from step 1", async () => {
     boot();
     installFakeBuild(dataDir, app, OLD);
-    const stale = join(dataDir, "simc", ".partial", LATEST_NIGHTLY);
+    const stale = join(dataDir, "simc", ".partial", LATEST_BUILD);
     mkdirSync(stale, { recursive: true });
     writeFileSync(join(stale, "half-extracted"), "x");
-    mkdirSync(join(dataDir, "meta", ".partial", LATEST_NIGHTLY), { recursive: true });
+    mkdirSync(join(dataDir, "meta", ".partial", LATEST_BUILD), { recursive: true });
     app.db.run(
       `INSERT INTO jobs (kind, status, target, step, resolved_tag, created_at, started_at)
        VALUES ('simc_update', 'running', '{"kind":"nightly"}', 'check', ?, ?, ?)`,
-      [LATEST_NIGHTLY, new Date().toISOString(), new Date().toISOString()],
+      [LATEST_BUILD, new Date().toISOString(), new Date().toISOString()],
     );
     app.close();
 
@@ -577,7 +517,7 @@ describe("crash restart", () => {
     await app.idle();
 
     const body = await status();
-    expect(body.current?.tag).toBe(LATEST_NIGHTLY);
+    expect(body.current?.tag).toBe(LATEST_BUILD);
     expect(body.job).toBeNull();
     expect(updateEvents().find((e) => e.status === "running")?.step).toBe("fetch");
   });
@@ -599,7 +539,11 @@ describe("retention", () => {
     );
     mkdirSync(join(dataDir, "meta", tag), { recursive: true });
   }
-  const T = ["1210-2026-09-20-aaaaaaa", "1210-2026-09-21-bbbbbbb", "1210-2026-09-22-ccccccc"];
+  const T = [
+    "1210-2026-09-20-120000-aaaaaaa",
+    "1210-2026-09-21-120000-bbbbbbb",
+    "1210-2026-09-22-120000-ccccccc",
+  ];
   const setCurrent = (tag: string) =>
     app.db.run("UPDATE settings SET value = ? WHERE key = 'simc.current_tag'", [tag]);
 
@@ -609,7 +553,7 @@ describe("retention", () => {
     expect((await status()).keep).toBe(3);
     await applyJob({ kind: "nightly" });
     // New + the two newest of the rest; OLD (09-27) and 09-22 stay, 09-21 and 09-20 go.
-    expect(installedTags()).toEqual([T[2], OLD, LATEST_NIGHTLY].sort());
+    expect(installedTags()).toEqual([T[2], OLD, LATEST_BUILD].sort());
     expect(existsSync(join(dataDir, "meta", T[0] as string))).toBe(false);
     expect(existsSync(join(dataDir, "meta", T[2] as string))).toBe(true);
   });
@@ -642,30 +586,24 @@ describe("retention", () => {
 });
 
 describe("switching to an installed build", () => {
-  test("pins it: installable stays quiet until a nightly newer than the newest installed appears", async () => {
-    let hub = ["latest", LATEST_NIGHTLY, MID, OLD];
-    const handler: Handler = (url) => {
-      if (url.startsWith("https://hub.docker.com/")) {
-        return Response.json({ results: hub.map((name) => ({ name })) });
-      }
-    };
-    bootWithOld(handler);
+  test("pins it: installable stays quiet until a branch head newer than the newest installed appears", async () => {
+    const { upstream } = bootWithOld();
     await importText();
     await applyJob({ kind: "nightly" });
-    expect((await status()).current?.tag).toBe(LATEST_NIGHTLY);
+    expect((await status()).current?.tag).toBe(LATEST_BUILD);
 
     const pinned = await applyJob({ kind: "installed", tag: OLD });
     expect(pinned.current?.tag).toBe(OLD);
     // Nothing was fetched for a switch.
-    expect(installedTags()).toEqual([OLD, LATEST_NIGHTLY].sort());
+    expect(installedTags()).toEqual([OLD, LATEST_BUILD].sort());
 
     const quiet = simcStatusResponseSchema.parse(
       await (await call("POST", "/api/simc/check")).json(),
     );
     expect(quiet.update).toMatchObject({ currentTag: OLD, state: "up_to_date", target: null });
 
-    const newer = "1210-2026-09-30-eeeeeee";
-    hub = ["latest", newer, ...hub.slice(1)];
+    const newer = "1210-2026-09-30-120000-eeeeeee";
+    upstream.world.head = newer;
     const loud = simcStatusResponseSchema.parse(
       await (await call("POST", "/api/simc/check")).json(),
     );
@@ -687,7 +625,7 @@ describe("Check Sim delta", () => {
     scenario = checkScenario({ mean: 110_000 });
     const body = await applyJob({ kind: "nightly" });
     expect(body.checkSim).toMatchObject({
-      tag: LATEST_NIGHTLY,
+      tag: LATEST_BUILD,
       importId: imp.id,
       dps: { mean: 110_000 },
       previous: { tag: OLD, dps: { mean: 100_000 } },
@@ -707,7 +645,7 @@ describe("Check Sim delta", () => {
     scenario = checkScenario({ mean: 120_000 });
     const body = await applyJob({ kind: "nightly" });
     expect(body.checkSim).toMatchObject({
-      tag: LATEST_NIGHTLY,
+      tag: LATEST_BUILD,
       importId: second.id,
       previous: { tag: OLD },
     });
@@ -723,34 +661,20 @@ describe("Check Sim delta", () => {
 });
 
 describe("Seed SimC Build", () => {
-  /** A directory laid out like an installed build, with a fake musl loader and simc. */
+  /** A directory laid out like an installed build. */
   function seedBuild() {
     const dir = join(root, "seed");
-    mkdirSync(join(dir, "lib"), { recursive: true });
-    mkdirSync(join(dir, "profiles"), { recursive: true });
-    writeFileSync(join(dir, "lib", "ld-musl-x86_64.so.1"), '#!/bin/sh\nshift 2\nexec "$@"\n');
-    writeFileSync(
-      join(dir, "simc"),
-      `#!/bin/sh
-for a in "$@"; do case "$a" in json2=*) out="\${a#json2=}";; esac; done
-cat > "$out" <<'JSON'
-${json2}
-JSON
-`,
-    );
-    writeFileSync(join(dir, "profiles", "Seed.simc"), "mage=seed\n");
-    chmodSync(join(dir, "lib", "ld-musl-x86_64.so.1"), 0o755);
-    chmodSync(join(dir, "simc"), 0o755);
+    writeFakeBuild(dir);
     return dir;
   }
-  const SEED = "1210-2026-09-29-5eed5ee";
+  const SEED = "1210-2026-09-29-120000-5eed5ee";
 
-  test("is installed from the app's own copy, without touching the registry", async () => {
+  test("is installed from the app's own copy, without building anything", async () => {
     const dir = seedBuild();
-    const { registry } = bootWithOld(undefined, { seedTag: () => SEED, seedDir: () => dir });
+    const { upstream } = bootWithOld(undefined, { seedTag: () => SEED, seedDir: () => dir });
     const body = await applyJob({ kind: "seed" });
     expect(body.current?.tag).toBe(SEED);
     expect(installedTags()).toEqual([OLD, SEED].sort());
-    expect(registry.calls.some((u) => u.includes("/blobs/"))).toBe(false);
+    expect(upstream.sourceCalls.some((c) => c.startsWith("populate"))).toBe(false);
   });
 });

@@ -4,65 +4,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simcStatusResponseSchema } from "@simbot/shared";
 import { createApp } from "../app";
-import tagsFixture from "./fixtures/tags.json";
+import type { SimcSource } from "./source";
 
-const CURRENT = "1210-2026-09-28-4c7c736";
+const CURRENT = "1210-2026-09-28-120000-4c7c736";
 const REVISION = "4c7c736";
-const HUB_TAGS = tagsFixture.results.map((r) => r.name); // latest, 09-29, 09-28, 09-27
-const GITHUB = "https://api.github.com/repos/simulationcraft/simc";
 
 const commit = (sha: string, message: string) => ({
   sha,
-  html_url: `https://github.com/simulationcraft/simc/commit/${sha}`,
-  commit: { message },
+  title: message.split("\n", 1)[0] ?? "",
+  message,
+  url: `https://github.com/simulationcraft/simc/commit/${sha}`,
 });
 
 type World = {
-  /** Newest-first Hub tags. */
-  hubTags: string[];
+  /** The branch head's build tag. */
+  head: string;
   aheadBy: number;
   commits: ReturnType<typeof commit>[];
-  defaultBranch: string;
-  github: "ok" | "down";
+  git: "ok" | "down";
 };
 
-/** Injected `fetch` for GitHub and Docker Hub that logs every call. */
+/** A source whose clone answers from `world`, logging `latest` and `compare <rev>`. */
 function fakeWorld(overrides: Partial<World> = {}) {
-  const world: World = {
-    hubTags: HUB_TAGS.filter((t) => t !== "latest").filter((t) => t <= CURRENT),
-    aheadBy: 0,
-    commits: [],
-    defaultBranch: "midnight",
-    github: "ok",
-    ...overrides,
-  };
+  const world: World = { head: CURRENT, aheadBy: 0, commits: [], git: "ok", ...overrides };
   const calls: string[] = [];
-  const fetchFn = async (input: string | URL | Request) => {
-    const url = String(input instanceof Request ? input.url : input);
-    calls.push(url);
-    if (url.startsWith("https://hub.docker.com/")) {
-      return Response.json({ results: world.hubTags.map((name) => ({ name })) });
-    }
-    if (url.startsWith(GITHUB)) {
-      if (world.github === "down") return new Response("nope", { status: 500 });
-      if (url === GITHUB) return Response.json({ default_branch: world.defaultBranch });
-      if (url === `${GITHUB}/compare/${REVISION}...${world.defaultBranch}`) {
-        return Response.json({
-          ahead_by: world.aheadBy,
-          html_url: `https://github.com/simulationcraft/simc/compare/${REVISION}...${world.defaultBranch}`,
-          commits: world.commits,
-        });
-      }
-    }
-    return new Response("not found", { status: 404 });
+  const source: SimcSource = {
+    async latest() {
+      calls.push("latest");
+      if (world.git === "down")
+        throw new Error("git fetch exited with 128: Could not resolve host");
+      return { tag: world.head, branch: "midnight" };
+    },
+    async compare(revision) {
+      calls.push(`compare ${revision}`);
+      return {
+        branch: "midnight",
+        aheadBy: world.aheadBy,
+        commits: world.commits,
+        compareUrl: `https://github.com/simulationcraft/simc/compare/${revision}...midnight`,
+      };
+    },
+    populate: () => async () => {
+      throw new Error("not in these tests");
+    },
   };
-  return {
-    world,
-    fetch: fetchFn as typeof fetch,
-    calls,
-    githubCalls: () => calls.filter((u) => u.startsWith(GITHUB)),
-    hubCalls: () => calls.filter((u) => u.startsWith("https://hub.docker.com/")),
-  };
+  return { world, source, calls, latestCalls: () => calls.filter((c) => c === "latest") };
 }
 
 let root: string;
@@ -72,7 +58,7 @@ let clock: number;
 const logs: string[] = [];
 
 /** Boots an app whose Current SimC Build is `CURRENT`, as if installed earlier. */
-function boot(fake: { fetch: typeof fetch }, opts: { seedTag?: string; current?: boolean } = {}) {
+function boot(fake: { source: SimcSource }, opts: { seedTag?: string; current?: boolean } = {}) {
   if (opts.current !== false) {
     const dir = join(dataDir, "simc", CURRENT);
     mkdirSync(dir, { recursive: true });
@@ -90,7 +76,8 @@ function boot(fake: { fetch: typeof fetch }, opts: { seedTag?: string; current?:
   app = createApp(
     { dataDir, clientDir: join(root, "client") },
     {
-      fetch: fake.fetch,
+      fetch: (async () => new Response("", { status: 404 })) as unknown as typeof fetch,
+      source: fake.source,
       sleep: async () => {},
       log: (m) => void logs.push(m),
       seedTag: () => opts.seedTag ?? null,
@@ -152,8 +139,7 @@ describe("when checks run", () => {
     const { first, settled } = await clientAsks(a);
     expect(first.update).toBeNull();
     expect(settled.update?.state).toBe("up_to_date");
-    expect(fake.githubCalls().length).toBeGreaterThan(0);
-    expect(fake.hubCalls()).toHaveLength(1);
+    expect(fake.calls).toEqual(["latest", `compare ${REVISION}`]);
   });
 
   test("a second ask within the hour is served from the store", async () => {
@@ -198,12 +184,12 @@ describe("when checks run", () => {
     const a = boot(fake);
     await Promise.all([req(a, "/api/simc"), req(a, "/api/simc"), req(a, "/api/simc")]);
     await a.idle();
-    expect(fake.hubCalls()).toHaveLength(1);
+    expect(fake.latestCalls()).toHaveLength(1);
   });
 });
 
 describe("the three states", () => {
-  test("up to date: no commits ahead and nothing newer on the Hub", async () => {
+  test("up to date: no commits ahead and the branch head is current", async () => {
     const a = boot(fakeWorld());
     const { settled } = await clientAsks(a);
     expect(settled.update).toMatchObject({
@@ -249,16 +235,9 @@ describe("the three states", () => {
     ]);
   });
 
-  test("the active branch comes from default_branch, not a constant", async () => {
-    const fake = fakeWorld({ defaultBranch: "thewarwithin" });
-    const a = boot(fake);
-    await clientAsks(a);
-    expect(fake.githubCalls()).toContain(`${GITHUB}/compare/${REVISION}...thewarwithin`);
-  });
-
-  test("installable: a newer nightly exists, and only the newest is offered", async () => {
+  test("installable: the branch head is newer, and it is what is offered", async () => {
     const fake = fakeWorld({
-      hubTags: ["1210-2026-09-29-d08a1c3", "1210-2026-09-28-9999999", CURRENT],
+      head: "1210-2026-09-29-120000-d08a1c3",
       aheadBy: 5,
       commits: [commit("ddd4444", "Something")],
     });
@@ -266,29 +245,32 @@ describe("the three states", () => {
     const { settled } = await clientAsks(a);
     expect(settled.update).toMatchObject({
       state: "installable",
-      target: { source: "nightly", tag: "1210-2026-09-29-d08a1c3" },
+      target: { source: "nightly", tag: "1210-2026-09-29-120000-d08a1c3" },
       aheadBy: 5,
     });
   });
 
   test("installable: a Seed SimC Build newer than current is offered", async () => {
-    const a = boot(fakeWorld(), { seedTag: "1210-2026-09-29-abcdef0" });
+    const a = boot(fakeWorld(), { seedTag: "1210-2026-09-29-120000-abcdef0" });
     const { settled } = await clientAsks(a);
     expect(settled.update).toMatchObject({
       state: "installable",
-      target: { source: "seed", tag: "1210-2026-09-29-abcdef0" },
+      target: { source: "seed", tag: "1210-2026-09-29-120000-abcdef0" },
     });
   });
 
-  test("installable: the newest of a newer nightly and a newer seed wins", async () => {
-    const fake = fakeWorld({ hubTags: ["1210-2026-09-30-eeeeeee", CURRENT] });
-    const a = boot(fake, { seedTag: "1210-2026-09-29-abcdef0" });
+  test("installable: the newest of a newer branch head and a newer seed wins", async () => {
+    const fake = fakeWorld({ head: "1210-2026-09-30-120000-eeeeeee" });
+    const a = boot(fake, { seedTag: "1210-2026-09-29-120000-abcdef0" });
     const { settled } = await clientAsks(a);
-    expect(settled.update?.target).toEqual({ source: "nightly", tag: "1210-2026-09-30-eeeeeee" });
+    expect(settled.update?.target).toEqual({
+      source: "nightly",
+      tag: "1210-2026-09-30-120000-eeeeeee",
+    });
   });
 
   test("a seed that is not newer than current is not offered", async () => {
-    const a = boot(fakeWorld(), { seedTag: "1210-2026-09-20-0000000" });
+    const a = boot(fakeWorld(), { seedTag: "1210-2026-09-20-120000-0000000" });
     const { settled } = await clientAsks(a);
     expect(settled.update?.state).toBe("up_to_date");
   });
@@ -310,7 +292,7 @@ describe("the three states", () => {
     const a = boot(fake);
     await clientAsks(a);
     a.db.run(
-      "UPDATE settings SET value = '1210-2026-09-27-7ffaabf' WHERE key = 'simc.current_tag'",
+      "UPDATE settings SET value = '1210-2026-09-27-120000-7ffaabf' WHERE key = 'simc.current_tag'",
     );
     const res = simcStatusResponseSchema.parse(await (await req(a, "/api/simc")).json());
     expect(res.current).toBeNull(); // not installed on disk, so no stale update either
@@ -324,11 +306,11 @@ describe("failures", () => {
     const a = boot(fake);
     await clientAsks(a);
 
-    fake.world.github = "down";
+    fake.world.git = "down";
     clock += 2 * 60 * 60 * 1000;
     const { settled } = await clientAsks(a);
     expect(settled.update).toMatchObject({ state: "commits_ahead", aheadBy: 1 });
-    expect(settled.update?.error).toContain("HTTP 500");
+    expect(settled.update?.error).toContain("Could not resolve host");
     expect(logs.some((l) => l.includes("update check failed"))).toBe(true);
 
     const before = fake.calls.length;
@@ -336,7 +318,7 @@ describe("failures", () => {
     expect(fake.calls).toHaveLength(before);
 
     // A forced check retries, and success clears the error.
-    fake.world.github = "ok";
+    fake.world.git = "ok";
     const forced = simcStatusResponseSchema.parse(
       await (await req(a, "/api/simc/check", "POST")).json(),
     );
@@ -347,13 +329,13 @@ describe("failures", () => {
 describe("a first check that fails", () => {
   test("shows as an error state, not up_to_date, and a later success replaces it", async () => {
     const fake = fakeWorld();
-    fake.world.github = "down";
+    fake.world.git = "down";
     const a = boot(fake);
     const { settled } = await clientAsks(a);
     expect(settled.update?.state).toBe("error");
-    expect(settled.update?.error).toContain("HTTP 500");
+    expect(settled.update?.error).toContain("Could not resolve host");
 
-    fake.world.github = "ok";
+    fake.world.git = "ok";
     const forced = simcStatusResponseSchema.parse(
       await (await req(a, "/api/simc/check", "POST")).json(),
     );

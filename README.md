@@ -9,6 +9,8 @@ Paste the Addon String from the in-game SimulationCraft addon, then run either:
 
 Every Sim is stored with its input and output, so you can reopen it later, copy it into a new Draft and re-run it when your gear or SimC changes. SimC Updates are shown in the app and applied only when you choose.
 
+This fork (scizzydo/simbot, from payouri/simbot) builds SimC itself from SimC's git: Docker Hub's nightly images stopped on 2026-10-23. A SimC Update is a build of the newest commit on SimC's active branch, made in the container with clang, thin LTO and profile-guided optimisation for the machine it runs on.
+
 ## Run with Docker
 
 ```sh
@@ -23,10 +25,10 @@ The app runs as a non-root user, uid/gid 1000 by default. To match your host use
 
 ### First start
 
-The image ships a **Seed SimC Build**: the `simulationcraftorg/simc` tag pinned in the Dockerfile's `SIMC_TAG`, with its item data baked in at build time. This means the app works offline from the first start:
+The image ships a **Seed SimC Build**: SimC built at the commit pinned in the Dockerfile's `SIMC_REF` (generic CPU flags), with its item data baked in at build time. This means the app works offline from the first start:
 
 1. On an empty volume, the seed becomes the Current SimC Build straight away.
-2. One SimC Update Job to the latest nightly is queued. If it fails (offline, for example), the app stays on the seed and the SimC page shows the error with a Retry button.
+2. One SimC Update Job to SimC's branch head is queued: it clones SimC into `/data/simc-src/` and builds it for this CPU, which takes a few minutes. If it fails (offline, for example), the app stays on the seed and the SimC page shows the error with a Retry button.
 3. Later starts queue nothing. When a new app version ships a newer seed, it is offered as a SimC Update.
 
 ## Development
@@ -43,16 +45,13 @@ Outside Docker the server keeps its data in `./data`. Set `SIMBOT_DATA_DIR` to p
 
 ## Building and publishing the image
 
-Building needs network access once, to fetch item data from GitHub and wago.tools. Pushing needs `docker login` as `yourikane`.
+Building needs network access once, to clone SimC and to fetch item data from GitHub and wago.tools. Build on the machine that runs it, or on any amd64 builder: the Seed uses generic CPU flags, and the builds the app makes later are tuned to wherever it runs.
 
 ```sh
-VERSION=0.1.0   # X.Y.Z
-docker build -t yourikane/simbot:$VERSION -t yourikane/simbot:latest .
-docker push yourikane/simbot:$VERSION
-docker push yourikane/simbot:latest
+docker compose build   # or: docker build -t simbot:latest .
 ```
 
-To ship a newer seed, build with `--build-arg SIMC_TAG=<nightly tag>`, and change the default in the Dockerfile so the choice is recorded. Run a pushed image with `SIMBOT_VERSION=$VERSION docker compose up`.
+To ship a newer seed, build with `--build-arg SIMC_REF=<commit>`, and change the default in the Dockerfile so the choice is recorded.
 
 ## Licence
 
